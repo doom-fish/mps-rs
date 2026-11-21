@@ -11,9 +11,11 @@ The GitHub repository is `mps-rs`; the published crates.io package is
 
 ```toml
 [dependencies]
-apple-mps = "0.3"
+apple-mps = "0.3.1"
 apple-metal = "0.10"
 ```
+
+The device borrow, consuming conversions, and additional backing-storage checks below are on `main`, not in `apple-mps` 0.3.1.
 
 Requires macOS 11 or later and Rust 1.82. Buffer-backed `NDArray`s and
 `NDArrayIdentity` need macOS 15 and report `Error::Unsupported` or `None` on
@@ -41,6 +43,7 @@ blur.encode_image(&command_buffer, &src, &dst).expect("encode blur");
   constructors or encode methods. [`COVERAGE.md`](COVERAGE.md) lists what is wrapped.
 - Core helpers:
   - `supports_mtl_device`, `preferred_device`, `hint_temporary_memory_high_water_mark`, `set_heap_cache_duration`
+  - `PreferredDevice::as_borrowed_device` returns a `&MetalDevice`. Keep the `PreferredDevice` alive while you use the borrow.
   - `Predicate` and `MpsCommandBuffer` (predicates and heap prefetch only; the encoders
     take `apple_metal::CommandBuffer`, so kernels never see an `MpsCommandBuffer` predicate).
     `MpsCommandBuffer::command_buffer` returns the wrapped apple-metal command buffer, which
@@ -88,6 +91,9 @@ See [`COVERAGE.md`](COVERAGE.md) for the family matrix and what the coverage aud
 - Image filters check their textures against each kernel's rules before encoding (pixel
   format class, color model or channel count, texture type, feature channels, aliasing,
   shader usage, device and, for min/max statistics, destination width) and return `Err`.
+- Out-of-place image operations reject overlapping Metal buffer ranges and textures that share an IOSurface.
+  If the operation cannot establish that the source and destination use different storage, use a separate allocation.
+  Out-of-place image operations use Metal allocation metadata. Do not hide shared storage behind distinct foreign no-copy buffers.
 - Every encode runs through apple-metal's `CommandBuffer::encode_foreign`. It returns
   `Error::CommandBuffer` when the command buffer no longer records (`InvalidState`) or an
   apple-metal encoder is still open on it (`ActiveEncoder`), where MPS would abort the
@@ -106,6 +112,8 @@ See [`COVERAGE.md`](COVERAGE.md) for the family matrix and what the coverage aud
 - MPS kernels and descriptors are `Send` but not `Sync`: MPS allows a kernel to be used by
   one thread at a time. Data objects such as `Matrix`, `Vector`, `NDArray` and `Image`
   remain `Sync`.
+- Use `into_optimizer` or `into_descriptor` to transfer a subclass handle to its base type.
+  These methods consume the subclass and return the base handle directly.
 - `PolygonAccelerationStructure::set_index_buffer` is `unsafe`: every index read for the
   configured polygons must be smaller than the number of vertices in the vertex buffer
   whenever the structure is rebuilt, refit or used, because MPS reads vertices through

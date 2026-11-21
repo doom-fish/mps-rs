@@ -552,18 +552,20 @@ public func mps_cnn_convolution_encode_image(
     _ commandBufferHandle: UnsafeMutableRawPointer?,
     _ sourceImageHandle: UnsafeMutableRawPointer?,
     _ destinationImageHandle: UnsafeMutableRawPointer?
-) {
+) -> Bool {
     guard let convolution: MPSCNNConvolution = mps_borrow(handle),
           let commandBuffer: MTLCommandBuffer = mps_borrow(commandBufferHandle),
           let sourceImage: MPSImage = mps_borrow(sourceImageHandle),
           let destinationImage: MPSImage = mps_borrow(destinationImageHandle),
           sourceImage.featureChannels >= convolution.inputFeatureChannels,
-          destinationImage.featureChannels >= convolution.outputFeatureChannels
+          destinationImage.featureChannels >= convolution.outputFeatureChannels,
+          mps_kernel_accepts(convolution, commandBuffer, [sourceImage.texture, destinationImage.texture]),
+          mps_textures_are_disjoint([sourceImage.texture], [destinationImage.texture])
     else {
-        return
+        return false
     }
-    _ = sourceImage.texture
     convolution.encode(commandBuffer: commandBuffer, sourceImage: sourceImage, destinationImage: destinationImage)
+    return true
 }
 
 @_cdecl("mps_cnn_convolution_weights_and_biases_state_new")
@@ -1547,10 +1549,22 @@ public func mps_rnn_image_inference_layer_encode_sequence(
     else {
         return nil
     }
-    for image in sourceImages {
-        _ = image.texture
-    }
     let recurrentInputState: MPSRNNRecurrentImageState? = mps_borrow(recurrentInputStateHandle)
+    var sourceTextures = sourceImages.map(\.texture)
+    if let recurrentInputState {
+        for index in 0..<layer.numberOfLayers {
+            if let image = recurrentInputState.getRecurrentOutputImage(forLayerIndex: index) {
+                sourceTextures.append(image.texture)
+            }
+            if let image = recurrentInputState.getMemoryCellImage(forLayerIndex: index) {
+                sourceTextures.append(image.texture)
+            }
+        }
+    }
+    let destinationTextures = destinationImages.map(\.texture)
+    guard mps_kernel_accepts(layer, commandBuffer, sourceTextures + destinationTextures),
+          mps_textures_are_disjoint(sourceTextures, destinationTextures, includeDestinationPairs: true)
+    else { return nil }
     let outputStates = NSMutableArray()
     layer.encodeSequence(
         commandBuffer: commandBuffer,

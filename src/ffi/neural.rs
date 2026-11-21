@@ -113,7 +113,7 @@ extern "C" {
         command_buffer_handle: *mut c_void,
         source_image_handle: *mut c_void,
         destination_image_handle: *mut c_void,
-    );
+    ) -> bool;
 
     pub fn mps_cnn_convolution_weights_and_biases_state_new(
         weights_handle: *mut c_void,

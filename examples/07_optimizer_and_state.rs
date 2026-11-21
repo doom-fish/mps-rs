@@ -71,8 +71,6 @@ fn main() {
     let (values_buffer, values_vector) = vector_with_values(&device, &[1.0, -1.0]);
     let (result_buffer, result_vector) = vector_with_values(&device, &[0.0, 0.0]);
     let optimizer = NNOptimizerStochasticGradientDescent::new(&device, 0.5).expect("sgd");
-    let base = optimizer.as_optimizer().expect("optimizer base");
-    assert_eq!(base.regularization_type(), nn_regularization_type::NONE);
 
     let command_buffer = queue.new_command_buffer().expect("command buffer");
     optimizer
@@ -88,6 +86,8 @@ fn main() {
     command_buffer
         .wait_until_completed()
         .expect("command buffer completed");
+    let base = optimizer.into_optimizer();
+    assert_eq!(base.regularization_type(), nn_regularization_type::NONE);
 
     let _ = gradient_buffer;
     let _ = values_buffer;

@@ -1,6 +1,6 @@
+import IOSurface
 import Metal
 import MetalPerformanceShaders
-import simd
 
 @inline(__always)
 func mps_unary_kernel(_ handle: UnsafeMutableRawPointer?) -> MPSUnaryImageKernel? {
@@ -12,12 +12,84 @@ func mps_binary_kernel(_ handle: UnsafeMutableRawPointer?) -> MPSBinaryImageKern
     mps_borrow(handle)
 }
 
-private func mps_texture_root(_ texture: MTLTexture) -> AnyObject {
+private enum MpsTextureBacking {
+    case texture(ObjectIdentifier, heap: ObjectIdentifier?)
+    case buffer(ObjectIdentifier, heap: ObjectIdentifier?, bytes: Range<Int>)
+    case surface(IOSurfaceID)
+
+    func isDisjoint(from other: Self) -> Bool {
+        switch (self, other) {
+        case let (.texture(lhs, lhsHeap), .texture(rhs, rhsHeap)):
+            return lhs != rhs && (lhsHeap == nil || lhsHeap != rhsHeap)
+        case let (.buffer(lhs, lhsHeap, lhsBytes), .buffer(rhs, rhsHeap, rhsBytes)):
+            if lhs == rhs {
+                return !lhsBytes.overlaps(rhsBytes)
+            }
+            return lhsHeap == nil || lhsHeap != rhsHeap
+        case let (.surface(lhs), .surface(rhs)):
+            return lhs != rhs
+        case let (.texture(_, textureHeap), .buffer(_, bufferHeap, _)),
+             let (.buffer(_, bufferHeap, _), .texture(_, textureHeap)):
+            return textureHeap == nil || textureHeap != bufferHeap
+        case (.texture, .surface), (.surface, .texture):
+            return true
+        case (.buffer(_, let heap, _), .surface), (.surface, .buffer(_, let heap, _)):
+            return heap != nil
+        }
+    }
+}
+
+private func mps_texture_backing(_ texture: MTLTexture) -> MpsTextureBacking? {
     var root = texture
     while let parent = root.parent {
         root = parent
     }
-    return root as AnyObject
+    if root.isSparse == true || (root.heap != nil && root.isAliasable()) {
+        return nil
+    }
+    if let surface = root.iosurface {
+        let id = IOSurfaceGetID(surface)
+        return id == 0 ? nil : .surface(id)
+    }
+    if let buffer = root.buffer {
+        let offset = root.bufferOffset
+        let stride = root.bufferBytesPerRow
+        let (span, spanOverflow) = stride.multipliedReportingOverflow(by: root.height)
+        let (end, endOverflow) = offset.addingReportingOverflow(span)
+        guard root.textureType == .type2D,
+              root.mipmapLevelCount == 1,
+              root.arrayLength == 1,
+              root.height > 0,
+              stride > 0,
+              offset >= 0,
+              buffer.heap == nil || !buffer.isAliasable(),
+              !spanOverflow, !endOverflow, end <= buffer.length
+        else {
+            return nil
+        }
+        return .buffer(ObjectIdentifier(buffer), heap: buffer.heap.map(ObjectIdentifier.init), bytes: offset..<end)
+    }
+    guard !root.isShareable else { return nil }
+    return .texture(ObjectIdentifier(root), heap: root.heap.map(ObjectIdentifier.init))
+}
+
+func mps_textures_are_disjoint(
+    _ sources: [MTLTexture],
+    _ destinations: [MTLTexture],
+    includeDestinationPairs: Bool = false
+) -> Bool {
+    let sourceBackings = sources.compactMap(mps_texture_backing)
+    guard sourceBackings.count == sources.count else { return false }
+    var occupied = sourceBackings
+    for destination in destinations {
+        guard let backing = mps_texture_backing(destination),
+              occupied.allSatisfy({ $0.isDisjoint(from: backing) })
+        else { return false }
+        if includeDestinationPairs {
+            occupied.append(backing)
+        }
+    }
+    return true
 }
 
 private func mps_writable_on_device(_ texture: MTLTexture) -> Bool {
@@ -32,7 +104,7 @@ private func mps_writable_on_device(_ texture: MTLTexture) -> Bool {
     }
 }
 
-private func mps_kernel_accepts(
+func mps_kernel_accepts(
     _ kernel: MPSKernel,
     _ commandBuffer: MTLCommandBuffer,
     _ textures: [MTLTexture]
@@ -54,8 +126,7 @@ private func mps_filter_accepts(
     else {
         return false
     }
-    let root = mps_texture_root(destination)
-    return sources.allSatisfy { mps_texture_root($0) !== root }
+    return mps_textures_are_disjoint(sources, [destination])
 }
 
 @_cdecl("mps_unary_encode_image")
@@ -415,9 +486,7 @@ public func mps_image_histogram_encode_image(
           let commandBuffer: MTLCommandBuffer = mps_borrow(commandBufferHandle),
           let source: MPSImage = mps_borrow(sourceHandle),
           let histogramBuffer: MTLBuffer = mps_borrow(histogramBufferHandle),
-          source.texture.textureType == .type2D,
-          mps_kernel_accepts(histogram, commandBuffer, [source.texture]),
-          mps_histogram_fits(histogram, source.pixelFormat, histogramBuffer, histogramOffset)
+          mps_histogram_accepts(histogram, commandBuffer, source.texture, histogramBuffer, histogramOffset)
     else {
         return false
     }
@@ -431,14 +500,29 @@ public func mps_image_histogram_encode_image(
     return true
 }
 
-private func mps_histogram_fits(
+private func mps_histogram_accepts(
     _ histogram: MPSImageHistogram,
-    _ format: MTLPixelFormat,
+    _ commandBuffer: MTLCommandBuffer,
+    _ source: MTLTexture,
     _ buffer: MTLBuffer,
     _ offset: Int
 ) -> Bool {
-    let size = histogram.histogramSize(forSourceFormat: format)
-    return offset >= 0 && offset % 32 == 0 && offset <= buffer.length && buffer.length - offset >= size
+    guard source.textureType == .type2D,
+          mps_kernel_accepts(histogram, commandBuffer, [source]),
+          buffer.device as AnyObject === histogram.device as AnyObject,
+          buffer.heap == nil || !buffer.isAliasable(),
+          let backing = mps_texture_backing(source)
+    else { return false }
+    let size = histogram.histogramSize(forSourceFormat: source.pixelFormat)
+    guard offset >= 0, offset % 32 == 0, offset <= buffer.length,
+          size > 0, size <= buffer.length - offset
+    else { return false }
+    let output = MpsTextureBacking.buffer(
+        ObjectIdentifier(buffer),
+        heap: buffer.heap.map(ObjectIdentifier.init),
+        bytes: offset..<(offset + size)
+    )
+    return backing.isDisjoint(from: output)
 }
 
 @_cdecl("mps_image_histogram_encode_texture")
@@ -453,9 +537,7 @@ public func mps_image_histogram_encode_texture(
           let commandBuffer: MTLCommandBuffer = mps_borrow(commandBufferHandle),
           let sourceTexture: MTLTexture = mps_borrow(sourceTextureHandle),
           let histogramBuffer: MTLBuffer = mps_borrow(histogramBufferHandle),
-          sourceTexture.textureType == .type2D,
-          mps_kernel_accepts(histogram, commandBuffer, [sourceTexture]),
-          mps_histogram_fits(histogram, sourceTexture.pixelFormat, histogramBuffer, histogramOffset)
+          mps_histogram_accepts(histogram, commandBuffer, sourceTexture, histogramBuffer, histogramOffset)
     else {
         return false
     }

@@ -204,8 +204,6 @@ fn state_and_optimizer_smoke() {
     let (values_buffer, values_vector) = vector_with_values(&device, &source_values);
     let (sgd_result_buffer, sgd_result_vector) = vector_with_values(&device, &[0.0, 0.0]);
     let sgd = NNOptimizerStochasticGradientDescent::new(&device, 0.5).expect("sgd");
-    let sgd_base = sgd.as_optimizer().expect("sgd base");
-    assert!((sgd_base.learning_rate() - 0.5).abs() < f32::EPSILON);
     let sgd_command_buffer = queue.new_command_buffer().expect("sgd command buffer");
     sgd.encode_vector(
         &sgd_command_buffer,
@@ -244,6 +242,8 @@ fn state_and_optimizer_smoke() {
         .expect("command buffer completed");
     let sgd_matrix_output = read_f32_values(&sgd_matrix_result_buffer, 2);
     approx_eq(&sgd_matrix_output, &[0.95, -0.9]);
+    let sgd_base = sgd.into_optimizer();
+    assert!((sgd_base.learning_rate() - 0.5).abs() < f32::EPSILON);
 
     let _ = gradient_buffer;
     let _ = values_buffer;
@@ -395,7 +395,7 @@ fn convolution_and_rnn_smoke() {
 
     let single_gate = RnnSingleGateDescriptor::new(1, 1).expect("single gate descriptor");
     single_gate.set_use_layer_input_unit_transform_mode(true);
-    let base_descriptor = single_gate.as_descriptor().expect("base descriptor");
+    let base_descriptor = single_gate.into_descriptor();
     assert_eq!(base_descriptor.input_feature_channels(), 1);
     let layer = RnnImageInferenceLayer::new(&device, &base_descriptor).expect("rnn layer");
     let stacked_layer =

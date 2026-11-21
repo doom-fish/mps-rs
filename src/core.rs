@@ -1,8 +1,6 @@
 use crate::error::{Error, Result};
 use crate::ffi;
-use apple_metal::{
-    CommandBuffer as MetalCommandBuffer, CommandQueue, ManuallyDropDevice, MetalBuffer, MetalDevice,
-};
+use apple_metal::{CommandBuffer as MetalCommandBuffer, CommandQueue, MetalBuffer, MetalDevice};
 use core::ffi::c_void;
 use core::ptr;
 
@@ -58,17 +56,20 @@ pub fn supports_mtl_device(device: &MetalDevice) -> bool {
     unsafe { ffi::mps_supports_mtl_device(device.as_ptr()) }
 }
 
-opaque_handle!(
-    PreferredDevice,
-    "Owns the retained `MTLDevice` returned by `MPSGetPreferredDevice`.",
-    sync
-);
+#[doc = "Owns the retained `MTLDevice` returned by `MPSGetPreferredDevice`."]
+pub struct PreferredDevice {
+    device: MetalDevice,
+}
+
 impl PreferredDevice {
-    /// Wraps the corresponding `MPSGetPreferredDevice` conversion helper.
     #[must_use]
-    pub fn as_borrowed_device(&self) -> ManuallyDropDevice {
-        // SAFETY: The device pointer is a valid MTLDevice reference held by this wrapper.
-        unsafe { MetalDevice::from_raw_borrowed(self.ptr) }
+    pub const fn as_borrowed_device(&self) -> &MetalDevice {
+        &self.device
+    }
+
+    #[must_use]
+    pub const fn as_ptr(&self) -> *mut c_void {
+        self.device.as_ptr()
     }
 }
 
@@ -80,7 +81,9 @@ pub fn preferred_device(options: usize) -> Option<PreferredDevice> {
     if ptr.is_null() {
         None
     } else {
-        Some(PreferredDevice { ptr })
+        Some(PreferredDevice {
+            device: unsafe { MetalDevice::from_raw(ptr) },
+        })
     }
 }
 

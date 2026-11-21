@@ -102,8 +102,7 @@ fn temporary_recurrent_outputs_are_refused() {
     let device = device();
     let descriptor = RnnSingleGateDescriptor::new(1, 1)
         .expect("single gate descriptor")
-        .as_descriptor()
-        .expect("descriptor");
+        .into_descriptor();
     let layer = RnnImageInferenceLayer::new(&device, &descriptor).expect("rnn layer");
     assert!(matches!(
         layer.set_recurrent_output_is_temporary(true),

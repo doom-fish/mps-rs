@@ -9,7 +9,7 @@ fn main() {
 
     let single_gate = RnnSingleGateDescriptor::new(1, 1).expect("single gate descriptor");
     single_gate.set_use_layer_input_unit_transform_mode(true);
-    let descriptor = single_gate.as_descriptor().expect("base descriptor");
+    let descriptor = single_gate.into_descriptor();
     let layer = RnnImageInferenceLayer::new(&device, &descriptor).expect("rnn layer");
 
     let image_descriptor = ImageDescriptor::new(1, 1, 1, feature_channel_format::FLOAT32);

@@ -4,6 +4,7 @@ use crate::image::Image;
 use crate::matrix::{data_type, Matrix, Vector};
 use apple_metal::{CommandBuffer, MetalBuffer, MetalDevice};
 use core::ffi::c_void;
+use core::mem::ManuallyDrop;
 use core::ptr;
 
 /// `MPSRNNSequenceDirection` constants.
@@ -108,15 +109,6 @@ macro_rules! impl_filter_result_image {
             }
         }
     };
-}
-
-fn retained_handle(ptr: *mut c_void) -> Option<*mut c_void> {
-    let retained = unsafe { ffi::mps_object_retain(ptr) };
-    if retained.is_null() {
-        None
-    } else {
-        Some(retained)
-    }
 }
 
 macro_rules! impl_rnn_descriptor_common {
@@ -772,10 +764,10 @@ impl RnnSingleGateDescriptor {
         };
     }
 
-    /// Wraps the corresponding `MPSRNNSingleGateDescriptor` conversion helper.
     #[must_use]
-    pub fn as_descriptor(&self) -> Option<RnnDescriptor> {
-        retained_handle(self.ptr).map(|ptr| RnnDescriptor { ptr })
+    pub fn into_descriptor(self) -> RnnDescriptor {
+        let ptr = ManuallyDrop::new(self).ptr;
+        RnnDescriptor { ptr }
     }
 }
 
@@ -900,14 +892,17 @@ impl CnnConvolution {
                 });
             }
         }
-        crate::core::encode(command_buffer, |buffer| unsafe {
+        let accepted = crate::core::encode(command_buffer, |buffer| unsafe {
             ffi::mps_cnn_convolution_encode_image(
                 self.ptr,
                 buffer,
                 source.as_ptr(),
                 destination.as_ptr(),
-            );
-        })
+            )
+        })?;
+        accepted
+            .then_some(())
+            .ok_or(Error::Rejected("MPSCNNConvolution encode"))
     }
 }
 
@@ -1172,10 +1167,10 @@ impl NNOptimizerStochasticGradientDescent {
         }
     }
 
-    /// Wraps the corresponding `MPSNNOptimizerStochasticGradientDescent` conversion helper.
     #[must_use]
-    pub fn as_optimizer(&self) -> Option<NNOptimizer> {
-        retained_handle(self.ptr).map(|ptr| NNOptimizer { ptr })
+    pub fn into_optimizer(self) -> NNOptimizer {
+        let ptr = ManuallyDrop::new(self).ptr;
+        NNOptimizer { ptr }
     }
 
     /// Wraps the corresponding `MPSNNOptimizerStochasticGradientDescent` method.
@@ -1284,10 +1279,10 @@ impl NNOptimizerRmsProp {
         }
     }
 
-    /// Wraps the corresponding `MPSNNOptimizerRMSProp` conversion helper.
     #[must_use]
-    pub fn as_optimizer(&self) -> Option<NNOptimizer> {
-        retained_handle(self.ptr).map(|ptr| NNOptimizer { ptr })
+    pub fn into_optimizer(self) -> NNOptimizer {
+        let ptr = ManuallyDrop::new(self).ptr;
+        NNOptimizer { ptr }
     }
 
     /// Wraps the corresponding `MPSNNOptimizerRMSProp` method.
@@ -1398,10 +1393,10 @@ impl NNOptimizerAdam {
         }
     }
 
-    /// Wraps the corresponding `MPSNNOptimizerAdam` conversion helper.
     #[must_use]
-    pub fn as_optimizer(&self) -> Option<NNOptimizer> {
-        retained_handle(self.ptr).map(|ptr| NNOptimizer { ptr })
+    pub fn into_optimizer(self) -> NNOptimizer {
+        let ptr = ManuallyDrop::new(self).ptr;
+        NNOptimizer { ptr }
     }
 
     /// Wraps the corresponding `MPSNNOptimizerAdam` method.
@@ -1582,10 +1577,10 @@ impl GruDescriptor {
         }
     }
 
-    /// Wraps the corresponding `MPSGRUDescriptor` conversion helper.
     #[must_use]
-    pub fn as_descriptor(&self) -> Option<RnnDescriptor> {
-        retained_handle(self.ptr).map(|ptr| RnnDescriptor { ptr })
+    pub fn into_descriptor(self) -> RnnDescriptor {
+        let ptr = ManuallyDrop::new(self).ptr;
+        RnnDescriptor { ptr }
     }
 
     /// Wraps the corresponding `MPSGRUDescriptor` method.
@@ -1627,10 +1622,10 @@ impl LstmDescriptor {
         }
     }
 
-    /// Wraps the corresponding `MPSLSTMDescriptor` conversion helper.
     #[must_use]
-    pub fn as_descriptor(&self) -> Option<RnnDescriptor> {
-        retained_handle(self.ptr).map(|ptr| RnnDescriptor { ptr })
+    pub fn into_descriptor(self) -> RnnDescriptor {
+        let ptr = ManuallyDrop::new(self).ptr;
+        RnnDescriptor { ptr }
     }
 
     /// Wraps the corresponding `MPSLSTMDescriptor` method.
